@@ -660,6 +660,21 @@ function parseChannels(line) {
   return '-';
 }
 
+// 统一时长写法：yt-dlp 的 duration_string 对短时长只给「19」，
+// 跟直链那边的「00:41」不一致，统一成 m:ss / h:mm:ss
+function normDuration(s) {
+  const t = String(s || '').trim();
+  if (!t || t === 'NA' || t === 'None') return '';
+  if (t.includes(':')) return t;
+  const n = Number(t);
+  if (!isFinite(n) || n <= 0) return '';
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  const sec = Math.floor(n % 60);
+  const pad = (x) => String(x).padStart(2, '0');
+  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
 function parseFfmpegInfo(text, filePath) {
   const lines = text.split(/\r?\n/);
   const pick = (re) => lines.find((l) => re.test(l)) || '';
@@ -1123,6 +1138,7 @@ function taskSnapshot(t) {
     res: t.res || '',   // 下载完成后核对出的真实分辨率，如 3840×2160
     fps: t.fps || 0,    // 下载完成后核对出的真实帧率 —— 队列行据此决定要不要给「降为30fps」按钮
     fpsOut: t.fpsOut || '',   // 已转过 30 帧的话，记下产物路径（按钮转为「已降帧」）
+    dur: t.dur || '',         // 时长（直链任务在下载时用 ffmpeg 读 URL 得到，形如 03:12）
     source: (t.opts && t.opts.source) || 'yt',   // yt / social —— 队列是共享的，标出来才知道来自哪一页
   };
 }
@@ -1255,7 +1271,7 @@ async function runTask(t) {
   pushLog(`═══ #${t.seq} 开始: ` + t.url.slice(0, 70), 'dim', t.id);
 
   try {
-    const r = await downloadWorker(t.url, o.folder, o.quality, o.fps, o.proxyMode, o.proxy, t.id, o.source);
+    const r = await downloadWorker(t.url, o.folder, o.quality, o.fps, o.proxyMode, o.proxy, t.id, o.source, o.outName);
     if (pausedTasks.has(t.id)) {
       // 暂停：不报错、不清进度 —— .part 留在盘上，点「继续」时用 --continue 续传
       t.state = 'paused';
@@ -1301,7 +1317,7 @@ async function runTask(t) {
 }
 
 ipcMain.handle('start_download', (e, params) => {
-  const { url, urls, dir, quality, fps, proxyMode, proxy, source } = params || {};
+  const { url, urls, dir, quality, fps, proxyMode, proxy, source, outName } = params || {};
   const folder = (dir || '').trim();
   const q = quality || '4K';
   const fpsVal = fps || '0';
@@ -1331,8 +1347,10 @@ ipcMain.handle('start_download', (e, params) => {
   }
 
   stoppedBySource[src] = false;
+  // 自定义文件名只对「单个链接」有意义 —— 批量时一个名字套不到多个文件上，直接忽略。
+  const customName = (list.length === 1 && src === 'direct') ? String(outName || '').trim() : '';
   const { created, skipped } = enqueueTasks(list, {
-    folder, quality: q, fps: fpsVal, proxyMode: pMode, proxy: pAddr, source: src,
+    folder, quality: q, fps: fpsVal, proxyMode: pMode, proxy: pAddr, source: src, outName: customName,
   });
   if (skipped.length) {
     pushLog(`>>> 已忽略 ${skipped.length} 个：该视频已在队列中且未结束`, 'dim', null, src);
@@ -1484,6 +1502,7 @@ function retryTask(id) {
   t.file = '';
   t.res = '';
   t.fps = 0;
+  t.dur = '';
   t.fpsOut = '';
   cancelledTasks.delete(t.id);   // 万一是被取消的，把取消标记也清掉
 
@@ -1605,22 +1624,35 @@ function runYtdlp({ ytdlp, args, cwdEnv, withCookies, cappedClient, label, url, 
       for (const raw of parts) {
         const line = raw.trim();
         if (!line) continue;
-        // 下载开始时 yt-dlp 会打印 --print 那行：实际选中的分辨率 / 帧率 / 格式号
-        const mMeta = line.match(/^META=([^|]*)\|([^|]*)\|(.*)$/);
+        // 下载开始时 yt-dlp 会打印 --print 那行：分辨率 / 帧率 / 格式号 / 时长
+        const mMeta = line.match(/^META=([^|]*)\|([^|]*)\|([^|]*)(?:\|(.*))?$/);
         if (mMeta) {
           const tt = findTask(taskId);
           const resTxt = (mMeta[1] || '').trim();
           const fpsNum = parseFloat(mMeta[2]) || 0;
+          const durTxt = (mMeta[4] || '').trim();
           if (tt && resTxt && resTxt !== 'NA') {
             // 和 reportResolution 保持同一种写法（3840×2160），完成后核对时会覆盖成更准的
             tt.res = resTxt.replace(/x/i, '×');
             if (fpsNum) tt.fps = fpsNum;
+            const nd = normDuration(durTxt);
+            if (nd) tt.dur = nd;
             pushTaskUpdate(tt);
             pushLog(
-              `>>> 实际选中：${tt.res}${fpsNum ? ' · ' + fpsNum + 'fps' : ''}（格式 ${(mMeta[3] || '').trim()}）`,
+              `>>> 实际选中：${tt.res}${fpsNum ? ' · ' + fpsNum + 'fps' : ''}` +
+              `${nd ? ' · 时长 ' + nd : ''}（格式 ${(mMeta[3] || '').trim()}）`,
               'dim', taskId
             );
           }
+          continue;
+        }
+        // 收尾时 yt-dlp 打印最终文件路径（因为 --print 静音了 [Merger] 那类行）
+        const mPath = line.match(/^FILEPATH=(.+)$/);
+        if (mPath) {
+          lastFile = mPath[1].trim();
+          setTaskTitle(taskId, lastFile);
+          const tt2 = findTask(taskId);
+          if (tt2) { tt2.file = lastFile; pushTaskUpdate(tt2); }
           continue;
         }
         const prog = parseProgress(line);
@@ -1671,7 +1703,112 @@ function runYtdlp({ ytdlp, args, cwdEnv, withCookies, cappedClient, label, url, 
  *   - archive.org 国内直连会 502，必须走代理（复用 yt-dlp 那套代理设置）
  *   - 目标文件 3.27GB，这类体积单线程要等很久
  */
-async function downloadDirectWorker(url, folder, pMode, proxy, taskId) {
+// 用系统自带 curl.exe 探一次响应头（-r 0-0 只取 1 字节，不下载正文）。
+// 起因：直链 URL 常常没有文件名（抖音 CDN 就是 .../video/tos/cn/tos-cn-v-xxx/...），
+// aria2 从 URL 推导不出来，就存成了 index.html —— 内容是对的，名字全错。
+// 拿到 Content-Type 后我们就能给它一个正确的扩展名。
+const FULL_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const EXT_BY_TYPE = {
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi', 'video/mpeg': 'mpg',
+  'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg',
+  'application/zip': 'zip', 'application/x-7z-compressed': '7z',
+  'application/x-rar-compressed': 'rar', 'application/vnd.rar': 'rar',
+  'application/pdf': 'pdf', 'application/x-iso9660-image': 'iso',
+};
+
+function probeDirectUrl(url, proxyUrl) {
+  return new Promise((resolve) => {
+    const root = process.env.SystemRoot || 'C:\\Windows';
+    const curl = path.join(root, 'System32', 'curl.exe');
+    if (!fs.existsSync(curl)) return resolve(null);   // 老系统没有 curl，退回旧行为
+    const args = [
+      '-sS', '-L', '-r', '0-0',
+      '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
+      '--max-time', '15',
+      '-A', FULL_UA,
+      '-w', '%{http_code}|%{content_type}|%{url_effective}',
+    ];
+    if (proxyUrl) args.push('-x', proxyUrl);
+    args.push(url);
+
+    let out = '';
+    let done = false;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    let p;
+    try { p = spawn(curl, args, { windowsHide: true }); } catch (_) { return fin(null); }
+    p.stdout.on('data', (b) => { out += b.toString('utf8'); });
+    p.on('error', () => fin(null));
+    p.on('close', () => {
+      const line = (out.trim().split(/\r?\n/).pop() || '');
+      const parts = line.split('|');
+      fin({ code: Number(parts[0]) || 0, ctype: (parts[1] || '').toLowerCase().trim(), url: parts[2] || url });
+    });
+  });
+}
+
+// 决定存成什么名字：优先 URL 里的真文件名 → Content-Type 推扩展名 → 时间戳兜底
+// 直链也能在下载时把「分辨率 / 帧率 / 时长」读出来 —— ffmpeg 支持直接读网络 URL。
+// 做法是拿 ffmpeg -i 的输出去喂 parseFfmpegInfo（和本地文件探测同一套解析）。
+// ⚠️ 不阻塞下载：调用方 fire-and-forget，读到再更新队列行；读不到就算了（zip/iso 这类本来就无解）。
+function probeMediaUrl(url, proxyUrl) {
+  return new Promise((resolve) => {
+    const ff = findTool('ffmpeg');
+    if (!ff) return resolve(null);
+    const args = ['-hide_banner', '-analyzeduration', '5000000', '-probesize', '5000000'];
+    if (proxyUrl) args.push('-http_proxy', proxyUrl);
+    args.push('-i', url);
+
+    let err = '';
+    let done = false;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    let p;
+    try { p = spawn(ff, args, { windowsHide: true }); } catch (_) { return fin(null); }
+    p.stderr.on('data', (b) => { err += b.toString('utf8'); });
+    p.on('error', () => fin(null));
+    const timer = setTimeout(() => { try { p.kill(); } catch (_) {} fin(null); }, 15000);
+    p.on('close', () => {
+      clearTimeout(timer);
+      if (!/Stream #[\d:]+.*?(Video|Audio):/.test(err)) return fin(null);
+      let ext = '.mp4';
+      try { ext = path.extname(new URL(url).pathname) || '.mp4'; } catch (_) {}
+      try { fin(parseFfmpegInfo(err, 'probe' + ext)); } catch (_) { fin(null); }
+    });
+  });
+}
+
+function pickDirectName(probeUrl, ctype) {
+  try {
+    const u = new URL(probeUrl || '');
+    const seg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+    if (/\.[a-z0-9]{2,5}$/i.test(seg)) return seg;
+  } catch (_) { /* URL 解析失败就用兜底 */ }
+  let ext = EXT_BY_TYPE[ctype] || '';
+  if (!ext && ctype.startsWith('video/')) ext = ctype.slice(6).split(';')[0];
+  if (!ext && ctype.startsWith('audio/')) ext = ctype.slice(6).split(';')[0];
+  if (!ext) ext = 'mp4';                     // 直链页下视频居多，兜底给 mp4
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `直链_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_` +
+         `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.${ext}`;
+}
+
+// 用户在「添加」时自己填的文件名：清掉非法字符；没写扩展名就沿用探测出来的那个
+function applyCustomName(name, fallbackName) {
+  let n = String(name || '')
+    .replace(/[\\/:*?"<>|]/g, '')            // Windows 文件名非法字符
+    .replace(/[\u0000-\u001f]/g, '')         // 控制字符
+    .replace(/^[.\s]+/, '')                  // 开头不能是点/空格
+    .replace(/[.\s]+$/, '')                  // 结尾不能是点/空格（Windows 不允许）
+    .trim();
+  if (!n) return fallbackName;
+  const fbExt = (path.extname(fallbackName) || '').replace(/^\./, '');
+  if (!/\.[a-z0-9]{2,5}$/i.test(n) && fbExt) n += '.' + fbExt;
+  if (n.length > 120) n = n.slice(0, 120);
+  return n;
+}
+
+async function downloadDirectWorker(url, folder, pMode, proxy, taskId, outName) {
   const aria2 = findTool('aria2c');
   if (!aria2) {
     pushLog('错误：未找到直链下载内核 tools/aria2c.exe', 'err', taskId);
@@ -1690,14 +1827,16 @@ async function downloadDirectWorker(url, folder, pMode, proxy, taskId) {
     '--auto-file-renaming=false',     // 重名直接覆盖（与 yt-dlp 行为一致）
     '--allow-overwrite=true',
     '--no-conf',                      // 不读用户的 aria2 全局配置，保证行为可预期
-    '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    '--user-agent', FULL_UA,
   ];
 
   pushLog('>>> 开始直链下载', 'dim', taskId);
   pushLog('>>> 链接: ' + url.slice(0, 100), 'dim', taskId);
   pushLog('>>> 目录: ' + folder + ' · 16 线程分段', 'dim', taskId);
 
+  let proxyUrl = '';
   if (pMode === 'manual' && proxy) {
+    proxyUrl = proxy;
     args.push('--all-proxy', proxy);
     pushLog('>>> 代理: 手动 ' + proxy, 'dim', taskId);
   } else if (pMode === 'direct') {
@@ -1705,10 +1844,45 @@ async function downloadDirectWorker(url, folder, pMode, proxy, taskId) {
   } else {
     const sp = await getSystemProxy();
     pushLog('>>> 代理: ' + sp.msg, 'dim', taskId);
-    if (sp.url) args.push('--all-proxy', sp.url);
+    if (sp.url) { proxyUrl = sp.url; args.push('--all-proxy', sp.url); }
   }
 
+  // 先探一次响应头，拿到真实类型和真实文件名（抖音这类 CDN 的 URL 里没有文件名）
+  const probe = await probeDirectUrl(url, proxyUrl);
+  if (probe) {
+    pushLog(`>>> 探测: HTTP ${probe.code || '?'} · 类型 ${probe.ctype || '未知'}`, 'dim', taskId);
+    if (probe.code >= 400) {
+      pushLog(`错误：链接返回 HTTP ${probe.code} —— 直链通常有时效，多半已过期，重新复制一次链接`, 'err', taskId);
+      return { ok: false, msg: `链接返回 HTTP ${probe.code}` };
+    }
+    if (probe.ctype.startsWith('text/')) {
+      pushLog('错误：这个链接返回的是网页，不是文件 —— 通常是链接过期、需要登录或需要 Referer', 'err', taskId);
+      return { ok: false, msg: '链接返回的是网页，不是文件' };
+    }
+  }
+  // 用户在「添加」时填了文件名就用它；没填就按探测结果自动命名
+  const probedName = pickDirectName(probe ? probe.url : url, probe ? probe.ctype : '');
+  const saveName = outName ? applyCustomName(outName, probedName) : probedName;
+  args.push('--out', saveName);
+  pushLog('>>> 保存为: ' + saveName + (outName ? '（自定义名称）' : ''), 'dim', taskId);
+
   args.push(url);
+
+  // 并行探一次媒体信息（不阻塞下载）：拿到分辨率/帧率/时长就写进任务，队列行立刻能显示；
+  // 非媒体文件（zip / iso）探不到就算了，不影响下载本身。
+  if (!probe || probe.ctype.startsWith('video/') || probe.ctype.startsWith('audio/')) {
+    probeMediaUrl(url, proxyUrl).then((media) => {
+      if (!media) return;
+      const tt = findTask(taskId);
+      if (!tt) return;
+      if (media.resolution && media.resolution !== '-') tt.res = media.resolution;
+      const fv = parseFloat(media.fps);
+      if (fv) tt.fps = fv;
+      if (media.duration && media.duration !== '-') tt.dur = media.duration;
+      pushTaskUpdate(tt);
+      pushLog(`>>> 媒体信息: ${media.resolution} · ${media.fps} · 时长 ${media.duration}`, 'dim', taskId);
+    }).catch(() => {});
+  }
 
   return await new Promise((resolve) => {
     let lastFile = '';
@@ -1815,9 +1989,10 @@ function resolveActualFile(folder, reported) {
 }
 
 // 单个任务的完整下载流程。所有状态都通过 taskId 归属到具体任务。
-async function downloadWorker(url, folder, quality, fps, pMode, proxy, taskId, source) {
-  // 直链是另一套内核（aria2），参数体系与 yt-dlp 完全不同，先分流
-  if (source === 'direct') return await downloadDirectWorker(url, folder, pMode, proxy, taskId);
+  async function downloadWorker(url, folder, quality, fps, pMode, proxy, taskId, source, outName) {
+    // 直链是另一套内核（aria2），参数体系与 yt-dlp 完全不同，先分流
+    // outName：用户在「添加」时自己填的文件名（只有直链下载用得到）
+    if (source === 'direct') return await downloadDirectWorker(url, folder, pMode, proxy, taskId, outName);
 
   const ytdlp = findYtdlpKernel();
   if (!ytdlp) {
@@ -1842,7 +2017,13 @@ async function downloadWorker(url, folder, quality, fps, pMode, proxy, taskId, s
   // 下载一开始就把「实际选中的格式」吐成一行，好在界面上显示分辨率/帧率。
   // 起因：选「原画」时平台可能给 8K，机器播不动 —— 有了这行，开始下载几秒内就能看到并取消。
   // ⚠️ --print 会把进度输出默认静音，必须同时给 --no-simulate --progress，否则进度条不动。
-  args.push('--print', 'before_dl:META=%(resolution)s|%(fps)s|%(format_id)s');
+  // 第 4 段是时长（duration_string 形如 "3:11"）—— 油管/社媒/直链三种来源都显示时长
+  args.push('--print', 'before_dl:META=%(resolution)s|%(fps)s|%(format_id)s|%(duration_string)s');
+  // ⚠️ 同样因为 --print 静音，`[download] Destination:` 和 `[Merger] Merging...` 这两行
+  //    也收不到了 —— 而文件名正是从那儿抠的。静音的后果是 t.file 为空，
+  //    队列行里「播放/属性/目录/降为30fps」全被 done&&file 的条件挡掉（2.22.0 踩过）。
+  //    所以必须再让 yt-dlp 在移动完成时把最终路径打出来。
+  args.push('--print', 'after_move:FILEPATH=%(filepath)s');
   args.push('--no-simulate', '--progress');
 
   const ffmpeg = findTool('ffmpeg');

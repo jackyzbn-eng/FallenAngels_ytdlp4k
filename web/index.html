@@ -189,6 +189,19 @@
         <div class="card-sub" id="direct-url-hint">支持批量：一行一个链接，也可用空格或逗号分隔；必须是 http/https 开头的文件直链</div>
         <textarea class="input textarea" id="direct-url" rows="3"
           placeholder="https://example.com/bigfile.zip&#10;https://cdn.example.com/path/to/file.iso"></textarea>
+        <!-- 文件名放在链接框下方、单独占一行；label 用 for 绑定，点文字也能聚焦。
+             层级抬高是为了防止主题/底栏在极端尺寸下压到它上面。 -->
+        <div class="name-field" style="position:relative;z-index:3;margin-top:10px;display:flex;align-items:center;gap:10px">
+          <label class="row-label" for="direct-name"
+            style="width:auto;white-space:nowrap;cursor:text;user-select:none">文件名</label>
+          <input class="input grow" id="direct-name" type="text" autocomplete="off" spellcheck="false"
+            style="min-width:220px;height:34px;cursor:text"
+            placeholder="可选：自定义保存的文件名（留空自动命名）">
+        </div>
+        <div class="card-sub" style="margin-top:8px">
+          只在「只填一个链接」时生效。不用写扩展名，程序会按文件真实类型自动补上
+          （比如填 <b>东京旅行</b> → 存成 <b>东京旅行.mp4</b>）；Windows 不允许的字符会被自动去掉。
+        </div>
       </div>
       </div><!-- /.page-scroll -->
 

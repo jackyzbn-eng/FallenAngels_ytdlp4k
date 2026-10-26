@@ -198,12 +198,31 @@ const SOURCE_CONF = {
     urlBox: "#direct-url",
     hint: "#direct-url-hint",
     paste: "#direct-btn-paste",
+    nameBox: "#direct-name",   // 可选：自定义文件名（只对单个链接生效）
     empty: "支持批量：一行一个链接，也可用空格或逗号分隔；必须是 http/https 开头的文件直链",
   },
 };
 
 // 取某个来源的专属元素：el("task-list", "yt") → #task-list-yt
 function el(name, src) { return document.getElementById(name + "-" + src); }
+
+// 兜底：点「文件名」这行的任意位置（包括标签和留白）都能聚焦到输入框。
+// 起因：有用户反馈这个输入框点了没反应 —— 加上这层鼠标事件兜底，不依赖浏览器的默认焦点行为。
+(function bindDirectNameField() {
+  const run = () => {
+    const input = document.getElementById("direct-name");
+    if (!input) return;
+    const wrap = input.closest(".name-field");
+    if (!wrap || wrap.dataset.bound === "1") return;
+    wrap.dataset.bound = "1";
+    wrap.addEventListener("click", (e) => {
+      if (e.target !== input) input.focus();
+    });
+    input.addEventListener("mousedown", () => { setTimeout(() => input.focus(), 0); });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
+  else run();
+})();
 
 /* ============ 页面切换 ============ */
 function switchPage(name) {
@@ -248,12 +267,15 @@ function bindEvents() {
       }
 
       // 注意：这里不禁用按钮 —— 随时可以再贴一批进来追加任务。
+      const nameBox = conf.nameBox ? $(conf.nameBox) : null;
       const r = await callApi("start_download", {
         urls: uniq.urls, dir: target.path,
         quality: isSocial ? "原画" : quality,
         proxyMode,
         proxy: $("#proxy-addr").value.trim(),
         source: src,
+        // 自定义文件名只给直链下载用；批量时后端会忽略（一个名字套不到多个文件）
+        outName: nameBox ? nameBox.value.trim() : "",
       });
 
       if (!r || !r.ok) {
@@ -263,6 +285,7 @@ function bindEvents() {
 
       // 追加成功：清空输入框，方便马上贴下一个
       $(conf.urlBox).value = "";
+      if (nameBox) nameBox.value = "";   // 文件名也清掉，免得套到下一个链接上
       updateUrlHint(src);
       addLogLineLocal(`已添加 ${r.added} 个任务` + (r.skipped ? `（跳过 ${r.skipped} 个已在队列中）` : ""), "dim", src);
       updateDownloadButtonState(src);
@@ -2813,7 +2836,7 @@ function renderTasks(src) {
       : (t.state === "queued" ? "—" : (pct % 1 === 0 ? pct + "%" : pct.toFixed(1) + "%"));
     // 下载中就把「实际选中的分辨率 · 帧率」显示出来 ——
     // 选「原画」时平台可能给 8K，机器播不动，这样开始几秒内就能取消。
-    const liveBits = [t.res, t.fps ? t.fps + "fps" : ""].filter(Boolean).join(" · ");
+    const liveBits = [t.res, t.fps ? t.fps + "fps" : "", t.dur].filter(Boolean).join(" · ");
     // 完成态把真实分辨率显示出来 —— 选了 4K 实际拿到 1080p 时一眼就能看见
     const meta = t.state === "error" ? (t.msg || "失败")
       : (t.state === "running"
@@ -2862,6 +2885,12 @@ function renderTasks(src) {
           : '') +
         // 失败 / 被取消的任务给一个重试入口 —— 否则只能回输入框重新粘一遍链接
         (t.state === "error" ? '<button class="btn ghost" data-act="retry">重试</button>' : '') +
+        // 复制原始链接：任何状态都能用（重贴、分享、换下载器再下一次）
+        '<button class="btn ghost" data-act="copyurl" title="复制这个任务的原始链接">复制链接</button>' +
+        // 下载完成后加一个复制本地路径（贴给别人、或在别的软件里打开）
+        (t.state === "done" && t.file
+          ? '<button class="btn ghost" data-act="copypath" title="复制本地文件路径">复制路径</button>'
+          : '') +
       '</div>';
 
     // 完成的任务可以单独播放/看属性/定位
@@ -2901,6 +2930,28 @@ function renderTasks(src) {
       retryBtn.onclick = async () => {
         const r = await callApi("retry_task", t.id);
         if (r && !r.ok) addLogLineLocal("重试失败：" + (r.msg || "未知错误"), "err", src);
+      };
+    }
+    // 复制按钮：点完临时改成「已复制」，1.2 秒后复原。
+    // 用主进程的 clipboard（copy_text）而不是 navigator.clipboard —— 页面是 file:// 加载，
+    // 拿不到 secure context。
+    const flash = (btn, okText) => {
+      const old = btn.textContent;
+      btn.textContent = okText;
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    };
+    const copyUrlBtn = item.querySelector('[data-act="copyurl"]');
+    if (copyUrlBtn) {
+      copyUrlBtn.onclick = async () => {
+        const ok = await callApi("copy_text", t.url || "");
+        flash(copyUrlBtn, ok ? "已复制" : "复制失败");
+      };
+    }
+    const copyPathBtn = item.querySelector('[data-act="copypath"]');
+    if (copyPathBtn) {
+      copyPathBtn.onclick = async () => {
+        const ok = await callApi("copy_text", t.file || "");
+        flash(copyPathBtn, ok ? "已复制" : "复制失败");
       };
     }
     box.appendChild(item);
@@ -2997,10 +3048,15 @@ function updateTaskRowProgress(id, percent, detail) {
   const fill = item.querySelector(".task-bar-fill");
   const pct = item.querySelector(".task-pct");
   const meta = item.querySelector(".task-meta");
-  const p = Math.max(0, Math.min(100, percent || 0));
-  if (fill) fill.style.width = p + "%";
-  if (pct) pct.textContent = (p % 1 === 0 ? p : p.toFixed(1)) + "%";
-  if (meta && detail) meta.textContent = detail;
+    const p = Math.max(0, Math.min(100, percent || 0));
+    if (fill) fill.style.width = p + "%";
+    if (pct) pct.textContent = (p % 1 === 0 ? p : p.toFixed(1)) + "%";
+    // 进度事件只带 detail（速度/剩余时间），如果直接覆盖会把「分辨率 · 帧率」前缀冲掉。
+    // 这里把 liveBits 一起拼上 —— 否则下载中永远看不到分辨率和帧率（2.22.0 踩过）。
+    if (meta && detail) {
+      const live = [t && t.res, t && t.fps ? t.fps + "fps" : "", t && t.dur].filter(Boolean).join(" · ");
+      meta.textContent = live ? live + " · " + detail : detail;
+    }
 }
 
 // 处理单任务的状态类事件（进度条不在这里写，见 refreshMainProgress）
