@@ -432,6 +432,7 @@ async function getSystemProxy() {
 const DEFAULT_CONFIG = {
   skin: 'dark-linear',
   proxy_mode: 'system',   // system / manual / direct
+  on_top: false,          // 窗口是否置顶（侧栏那个「置顶」按钮）
   proxy: '',
   cookies_browser: 'firefox',
   lastdir_file: '~/.fallen_angels_lastdir.txt',
@@ -586,6 +587,7 @@ function createWindow() {
 
   // 加载前端（复用 web/ 资产）
   mainWindow.loadFile(htmlPath);
+  applyOnTop();   // 恢复上次的「置顶」状态
 
   // 标题栏菜单隐藏后，Windows 上关闭按钮正常
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -785,6 +787,7 @@ ipcMain.handle('get_config', () => {
     default_fps: cfg.default_fps || '0',
     proxy_mode: cfg.proxy_mode || 'system',
     proxy: cfg.proxy || '',
+    on_top: !!cfg.on_top,
     cookies_browser: cfg.cookies_browser || 'firefox',
     img: {
       quality: cfg.img_quality || '中',
@@ -949,6 +952,21 @@ ipcMain.handle('clear_cookies_file', () => {
 ipcMain.handle('save_quality', (e, q) => { cfg.quality = q; saveConfig(cfg); return true; });
 ipcMain.handle('save_fps', (e, fps) => { cfg.default_fps = fps; saveConfig(cfg); return true; });
 ipcMain.handle('save_proxy_mode', (e, mode) => { cfg.proxy_mode = mode; saveConfig(cfg); return true; });
+
+// 窗口置顶开关。Windows 上 setAlwaysOnTop 立即生效，不用重建窗口；
+// 状态存进配置，下次启动自动恢复。
+function applyOnTop() {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(!!cfg.on_top);
+  } catch (err) { /* 窗口还没建好就算了，createWindow 里会再调一次 */ }
+}
+
+ipcMain.handle('set_on_top', (e, on) => {
+  cfg.on_top = !!on;
+  saveConfig(cfg);
+  applyOnTop();
+  return cfg.on_top;
+});
 // 手动代理地址：改完就存，不用等下一次下载（设置页承诺"即时生效并自动保存"）
 ipcMain.handle('save_proxy', (e, addr) => { cfg.proxy = String(addr || '').trim(); saveConfig(cfg); return true; });
 // 把「跟随系统」实际解析到的代理告诉界面 —— 免得用户只知道选了"跟随系统"却不知道走的哪个端口
@@ -1717,7 +1735,7 @@ const EXT_BY_TYPE = {
   'application/pdf': 'pdf', 'application/x-iso9660-image': 'iso',
 };
 
-function probeDirectUrl(url, proxyUrl) {
+function probeDirectUrl(url, proxyUrl, timeoutSec) {
   return new Promise((resolve) => {
     const root = process.env.SystemRoot || 'C:\\Windows';
     const curl = path.join(root, 'System32', 'curl.exe');
@@ -1725,7 +1743,7 @@ function probeDirectUrl(url, proxyUrl) {
     const args = [
       '-sS', '-L', '-r', '0-0',
       '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
-      '--max-time', '15',
+      '--max-time', String(timeoutSec || 15),
       '-A', FULL_UA,
       '-w', '%{http_code}|%{content_type}|%{url_effective}',
     ];
@@ -1834,21 +1852,43 @@ async function downloadDirectWorker(url, folder, pMode, proxy, taskId, outName) 
   pushLog('>>> 链接: ' + url.slice(0, 100), 'dim', taskId);
   pushLog('>>> 目录: ' + folder + ' · 16 线程分段', 'dim', taskId);
 
+  // 代理选择：**直链优先直连**。
+  // 原因：国内网盘 / CDN 走代理等于绕到节点再回来，速度被节点带宽卡死
+  // （IDM 直连能跑满家宽，aria2 走代理只有零头）。所以先直连，连不通才回退代理。
+  // 例外：用户显式选了「手动代理」—— 那是明确的意图，尊重它。
+  const settingProxy = (pMode === 'manual' && proxy)
+    ? proxy
+    : (pMode === 'system' ? ((await getSystemProxy()).url || '') : '');
+
+  let probe = null;
   let proxyUrl = '';
   if (pMode === 'manual' && proxy) {
     proxyUrl = proxy;
-    args.push('--all-proxy', proxy);
+    probe = await probeDirectUrl(url, proxyUrl);
     pushLog('>>> 代理: 手动 ' + proxy, 'dim', taskId);
-  } else if (pMode === 'direct') {
-    pushLog('>>> 代理: 直连', 'dim', taskId);
   } else {
-    const sp = await getSystemProxy();
-    pushLog('>>> 代理: ' + sp.msg, 'dim', taskId);
-    if (sp.url) { proxyUrl = sp.url; args.push('--all-proxy', sp.url); }
+    // 直连试探给短超时（6 秒）：国内 CDN 秒回；被墙的站快速失败才好立刻回退代理，
+    // 不然用户会对着"准备中"干等十几秒。
+    probe = await probeDirectUrl(url, '', 6);
+    const directOk = probe && probe.code > 0 && probe.code < 400;
+    if (directOk) {
+      pushLog('>>> 代理: 直连（不走代理）', 'dim', taskId);
+    } else if (settingProxy) {
+      const viaProxy = await probeDirectUrl(url, settingProxy);
+      if (viaProxy && viaProxy.code > 0 && viaProxy.code < 400) {
+        probe = viaProxy;
+        proxyUrl = settingProxy;
+        pushLog('>>> 代理: 直连不通，已回退 ' + settingProxy, 'warn', taskId);
+      } else {
+        pushLog('>>> 代理: 直连与代理都不通，仍按直连再试一次', 'warn', taskId);
+      }
+    } else {
+      pushLog('>>> 代理: 直连', 'dim', taskId);
+    }
   }
+  if (proxyUrl) args.push('--all-proxy', proxyUrl);
 
-  // 先探一次响应头，拿到真实类型和真实文件名（抖音这类 CDN 的 URL 里没有文件名）
-  const probe = await probeDirectUrl(url, proxyUrl);
+  // 探测结果（含真实类型和真实文件名）在上面已经拿到了，这里开始判断能不能下
   if (probe) {
     pushLog(`>>> 探测: HTTP ${probe.code || '?'} · 类型 ${probe.ctype || '未知'}`, 'dim', taskId);
     if (probe.code >= 400) {

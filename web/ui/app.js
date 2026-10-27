@@ -206,6 +206,29 @@ const SOURCE_CONF = {
 // 取某个来源的专属元素：el("task-list", "yt") → #task-list-yt
 function el(name, src) { return document.getElementById(name + "-" + src); }
 
+/* ============ 窗口置顶 ============ */
+// 两态沿用现有样式：置顶中 = 实心 pill，未置顶 = 描边 pill（.ghost-pill），不新增配色
+function setOnTopUI(on) {
+  const btn = document.getElementById("btn-on-top");
+  if (!btn) return;
+  btn.classList.toggle("ghost-pill", !on);
+  btn.title = on ? "窗口已置顶（点一下取消）" : "让窗口始终显示在最前面";
+}
+
+// 脚本可能在 DOM 就绪后才执行，两种时机都要兜住
+function bindOnTopButton() {
+  const btn = document.getElementById("btn-on-top");
+  if (!btn || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+  btn.addEventListener("click", async () => {
+    const next = btn.classList.contains("ghost-pill");   // 当前是「关」→ 点了就开
+    const r = await callApi("set_on_top", next);
+    setOnTopUI(!!r);
+  });
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bindOnTopButton);
+else bindOnTopButton();
+
 // 兜底：点「文件名」这行的任意位置（包括标签和留白）都能聚焦到输入框。
 // 起因：有用户反馈这个输入框点了没反应 —— 加上这层鼠标事件兜底，不依赖浏览器的默认焦点行为。
 (function bindDirectNameField() {
@@ -3094,6 +3117,7 @@ async function init() {
     }
     quality = cfg.quality || "4K";
     proxyMode = cfg.proxy_mode || "system";
+    setOnTopUI(!!cfg.on_top);
     cookiesBrowser = cfg.cookies_browser || "firefox";
     $("#proxy-addr").value = cfg.proxy || "";
     if (cfg.url) $("#url").value = cfg.url;

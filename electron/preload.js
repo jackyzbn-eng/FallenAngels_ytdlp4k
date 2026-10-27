@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   set_skin: (skin) => ipcRenderer.invoke('set_skin', skin),
   save_quality: (q) => ipcRenderer.invoke('save_quality', q),
   save_fps: (fps) => ipcRenderer.invoke('save_fps', fps),
+  set_on_top: (on) => ipcRenderer.invoke('set_on_top', on),
   save_proxy_mode: (mode) => ipcRenderer.invoke('save_proxy_mode', mode),
   save_proxy: (addr) => ipcRenderer.invoke('save_proxy', addr),
   get_system_proxy: () => ipcRenderer.invoke('get_system_proxy'),
