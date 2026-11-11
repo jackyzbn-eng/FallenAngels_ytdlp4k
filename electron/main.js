@@ -3577,7 +3577,15 @@ async function runFps30Convert(file, logFn) {
   const onLog = typeof logFn === 'function' ? logFn : (text, cls) => pushLog(text, cls, null, 'video');
   const ff = getFfmpeg();
   if (!ff) return { ok: false, msg: '未找到内置 ffmpeg（见「环境检测」页）' };
-  try { fs.statSync(f); } catch (err) { return { ok: false, msg: '源文件读不到了' }; }
+  try { fs.statSync(f); } catch (err) {
+    // 说清楚「哪个文件、在哪个路径」，否则用户看到一句「源文件不在」只能猜
+    return {
+      ok: false,
+      msg: '源文件不在了：' + path.basename(f) +
+        (f ? '\n它应该在：' + f : '') +
+        '\n（可能已被删除、改名或移动。重新下载这个视频后再转，或者先把文件放回原位置）',
+    };
+  }
 
   const info = await probeVideo(f);
   if (!info || !info.duration) return { ok: false, msg: '读不到视频信息，可能不是有效的视频文件' };

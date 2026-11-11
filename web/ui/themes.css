@@ -467,3 +467,85 @@ body.theme-light-workbuddy {
   --glow: none;
   --app-gradient: none;
 }
+
+/* ============================================================
+   皮肤十：glass-liquid —— Apple Liquid Glass（iOS 26 视觉语言）
+   与前面四套玻璃的区别：
+     · 玻璃更"厚"：blur 36px / saturate 2.2（原 28 / 1.8）
+     · 圆角更大：卡片 24px（原 18px），按钮 14px
+     · 立体感用**上下双向内高光**模拟液体厚度，不靠投影
+     · 底色是深蓝紫流场，不是纯黑也不是深蓝
+   ============================================================ */
+body.theme-glass-liquid {
+  /* --- 玻璃本体 --- */
+  --glass-blur: 36px;
+  --glass-saturate: 2.2;
+  --glass-edge: rgba(255, 255, 255, 0.18);
+  --glass-input: rgba(6, 8, 18, 0.42);
+  --glass-panel: rgba(22, 26, 46, 0.40);
+  --glass-panel-strong: rgba(16, 19, 36, 0.72);
+
+  --bg-app: #04050a;
+  --bg-sidebar: var(--glass-panel);
+  --bg-card: var(--glass-panel);
+  --bg-input: var(--glass-input);
+  --bg-chip: rgba(255, 255, 255, 0.10);
+  --bg-hover: rgba(255, 255, 255, 0.08);
+
+  /* --- 文字 --- */
+  --text-primary: #f0f3fc;
+  --text-secondary: #aab3cf;
+  --text-tertiary: #6f7898;
+  --text-on-accent: #05060d;
+
+  /* --- 强调色：Apple 蓝偏紫 --- */
+  --accent: #7b9cff;
+  --accent-soft: rgba(123, 156, 255, 0.18);
+  --accent-grad: linear-gradient(120deg, #7b9cff 0%, #b18cff 48%, #ff9ec7 100%);
+
+  --solid-bg: #eef2ff;
+  --solid-text: #05060d;
+  --active-bg: rgba(255, 255, 255, 0.12);
+  --active-text: #ffffff;
+
+  --success: #5ee8a4;
+  --warning: #ffcf85;
+  --danger: #ff8595;
+
+  --border: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  /* --- 圆角：Liquid Glass 的标志，要比普通玻璃更"厚" --- */
+  --radius-card: 24px;
+  --radius-input: 14px;
+  --radius-btn: 14px;
+
+  /* --- ghost 按钮四态：靠不透明度递进，不改色相 --- */
+  --btn-bg: rgba(255, 255, 255, 0.08);
+  --btn-text: #c0c8e0;
+  --btn-border: rgba(255, 255, 255, 0.15);
+  --btn-hover-bg: rgba(255, 255, 255, 0.15);
+  --btn-hover-text: #ffffff;
+  --btn-hover-border: rgba(255, 255, 255, 0.30);
+  --btn-active-bg: rgba(255, 255, 255, 0.20);
+
+  --btn-selected-bg: rgba(123, 156, 255, 0.22);
+  --btn-selected-text: #d8e2ff;
+  --btn-selected-border: rgba(123, 156, 255, 0.60);
+  --shadow-btn: 0 6px 20px rgba(123, 156, 255, 0.20);
+
+  /* --- 立体感：上下双向内高光，模拟一块有厚度的液体玻璃 --- */
+  --shadow-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.20),
+    0 22px 52px rgba(0, 0, 0, 0.44);
+  --glow: none;
+  --app-gradient: none;
+
+  /* 没有 WebGL2 时的静态底（按流场 5 色阶铺） */
+  --fluid-fallback:
+    radial-gradient(46% 44% at 18% 26%, #1a1f3d 0%, transparent 70%),
+    radial-gradient(40% 40% at 84% 72%, #2d3561 0%, transparent 72%),
+    radial-gradient(30% 26% at 72% 22%, rgba(201, 212, 255, 0.18), transparent 70%),
+    #04050a;
+}

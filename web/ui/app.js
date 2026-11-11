@@ -18,6 +18,7 @@ const SKINS = [
   { id: "glass-aurora",    name: "玻璃·翡翠",     colors: ["#020807", "#0f7168", "#4be0c1"] },
   { id: "glass-amethyst",  name: "玻璃·紫晶",     colors: ["#05020b", "#57318c", "#b46fff"] },
   { id: "glass-ember",     name: "玻璃·熔金",     colors: ["#080201", "#92361e", "#ff8a45"] },
+  { id: "glass-liquid",    name: "Liquid Glass",  colors: ["#04050a", "#1a1f3d", "#7b9cff"] },
 ];
 
 let currentSkin = "dark-linear";

@@ -271,10 +271,24 @@ void main(){
         decay: 0.92, distortBoost: 2.4, noiseBoost: 0.3, swirlBoost: 0.7, glowIntensity: 0.17,
         speed: 20, distortion: 20, swirl: 14, swirlIterations: 12, scale: 1.85,
         grain: 0.006, lightX: 0.66, lightY: 0.52, lightCore: 0.17, lightHalo: 0.26,
-        vignette: 0.42, bloomThreshold: 0.55, bloomRange: 0.22, bloomStrength: 0.5,
+          vignette: 0.42, bloomThreshold: 0.55, bloomRange: 0.22, bloomStrength: 0.5,
+        },
       },
-    },
-  };
+      /* Liquid Glass：深蓝紫底 + 淡蓝白高光。
+         流动参数整体偏"慢而柔"（speed 22 / decay 0.93），
+         因为 iOS 26 那套是优雅的缓慢折射，不是深海那种快速搅动。 */
+      "liquid-glass": {
+        colors: ["#04050a", "#1a1f3d", "#2d3561", "#c9d4ff", "#03040a"],
+        glowColors: ["#e8f0ff", "#7b9cff", "#3a4a8c"],
+        params: {
+          mouseRadius: 0.10, mouseStrength: 2.0, mouseSmoothing: 0.12, mouseVelocity: 0.24,
+          decay: 0.93, distortBoost: 1.9, noiseBoost: 0.26, swirlBoost: 1.0, glowIntensity: 0.21,
+          speed: 22, distortion: 15, swirl: 26, swirlIterations: 12, scale: 1.60,
+          grain: 0.004, lightX: 0.82, lightY: 0.30, lightCore: 0.14, lightHalo: 0.30,
+          vignette: 0.30, bloomThreshold: 0.58, bloomRange: 0.20, bloomStrength: 0.54,
+        },
+      },
+    };
 
   /* ---------- 工具 ---------- */
   function hexToRgb(h) {
@@ -651,8 +665,9 @@ void main(){
       case "dark-glass": return "dark-ocean";
       case "glass-aurora": return "aurora";
       case "glass-amethyst": return "amethyst";
-      case "glass-ember": return "ember";
-      default: return null;
+        case "glass-ember": return "ember";
+        case "glass-liquid": return "liquid-glass";
+        default: return null;
     }
   }
 
